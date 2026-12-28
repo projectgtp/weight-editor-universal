@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0 — unreleased
+
+- Add: in-memory edit→check→fix loop v2 (`weight_editor_loop_v2.py`,
+  CLI `loop2`): edit in RAM, check immediately, roll back + fix the
+  recipe on failure, save once only when perfect criteria pass
+  (`--save-best` saves best-so-far, labelled not perfect).
+- Fix (bug-check round): NaN/Inf NLL metrics could report PERFECT;
+  now refused. Edit/check exception rolls back to best snapshot.
+  `--out` equal to source, non-finite `--tokemb-scale`, float
+  `--max-iter`, and `--json`/`--md` overwriting model/source/out
+  are refused.
+
 ## 1.0.1 — unreleased (self-maintenance round 1)
 
 - Fix: recipe alpha inf/nan silently wrote inf weights; now refused.

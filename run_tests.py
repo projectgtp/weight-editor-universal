@@ -23,6 +23,7 @@ CORE = [
     "test_weight_meaning.py",
     "test_weight_master.py",
     "test_weight_editor_loop.py",
+    "test_weight_editor_loop_v2.py",
     "test_weight_diagnostic.py",
     "test_weight_runtime_hf.py",
     "test_weight_tokenizer.py",

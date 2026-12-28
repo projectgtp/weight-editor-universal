@@ -98,6 +98,12 @@ labels are token-id-only (`<id:N>`), never guessed.
 - **Editor loop** (`weight_editor_loop.py`): rank candidates →
   auto recipe → backup-copy edit → probe exam → keep/reject verdict
   + ledger. Promotion never comes from a probe.
+- **In-memory loop v2** (`weight_editor_loop_v2.py`, CLI `loop2`):
+  edit in RAM → check immediately → on failure roll back to the
+  snapshot and fix the recipe in place → repeat until the perfect
+  criteria pass → save **once** at the end. No file writes inside
+  the loop; if perfect is not reached, nothing is saved (unless
+  `--save-best`, clearly labelled not perfect).
 
 ## Hybrid brain extras
 

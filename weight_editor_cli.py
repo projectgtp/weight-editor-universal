@@ -12,6 +12,12 @@ Subcommands (extra flags pass through to the module):
   edit       MODEL --recipe recipe.json --out NEWFILE
                    [--source OLD] [--manifest M.json]
                    [--json out.json] [--md out.md]
+  loop2      --model COPY.ccai2 --source OLDER.ccai2
+                   --out NEWFILE [--alpha-start 0.6]
+                   [--max-iter 8] [--save-best]
+                   [--json out.json] [--md out.md]
+                   (in-memory edit->check->fix loop, seshe
+                   ekbar save; loop er bhetore file write nai)
 
 Safety: inspect/meaning/explain/master/diagnostic are read-only
 (original hash verified unchanged). edit always writes a NEW file;
@@ -30,7 +36,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-__version__ = "1.0.1"
+__version__ = "1.1.0"
 HELP = __doc__
 
 
@@ -105,6 +111,13 @@ def main(argv=None):
         import weight_diagnostic
         sys.argv = ["weight_diagnostic.py"] + rest
         return weight_diagnostic.main() or 0
+
+    if cmd in ("loop2", "loop"):
+        if not rest or rest[0] in ("-h", "--help"):
+            print(HELP)
+            return 0
+        import weight_editor_loop_v2
+        return weight_editor_loop_v2.main(rest) or 0
 
     print(f"unknown subcommand: {cmd}\n", file=sys.stderr)
     print(HELP, file=sys.stderr)

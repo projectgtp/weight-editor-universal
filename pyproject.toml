@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "weight-editor-universal"
-version = "1.0.1"
+version = "1.1.0"
 description = "Inspect, decode the meaning of, and safely edit neural-network weights across safetensors, GGUF, ONNX, TFLite, PyTorch, npz, raw bin and CCAI — originals never overwritten, pickle never executed."
 readme = "README.md"
 license = { text = "MIT" }
