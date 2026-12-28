@@ -1,0 +1,4 @@
+# Optional extra matro — core package er jonno lage na.
+# Sathe ChromaMind model.py/model_v2.py o lage (package e nai).
+torch
+numpy>=1.24
