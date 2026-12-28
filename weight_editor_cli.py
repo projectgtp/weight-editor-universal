@@ -23,12 +23,14 @@ Examples:
   python3 weight_editor_cli.py explain student.ccai2 layers.0.gatew=-0.041
   python3 weight_editor_cli.py edit model.gguf --recipe r.json --out edited.gguf
 """
+import json
 import os
+import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 HELP = __doc__
 
 
@@ -110,4 +112,11 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (ValueError, AssertionError, FileNotFoundError,
+            KeyError, struct.error, json.JSONDecodeError) as e:
+        if os.environ.get("WEIGHT_EDITOR_DEBUG"):
+            raise
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(1)

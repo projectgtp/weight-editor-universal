@@ -290,10 +290,14 @@ def apply_recipe(model, recipe, ckpt_path):
     before = {n: p.detach().clone()
               for n, p in model._weight_order()}
     sources = {}
+    if not recipe.get("ops"):
+        raise ValueError("recipe ops khali: edit refuse")
     for op in recipe["ops"]:
         kind = op["op"]
         sel = op.get("select", "*")
         alpha = float(op.get("alpha", 0.0))
+        if not math.isfinite(alpha):
+            raise ValueError(f"alpha {alpha} finite na: refuse")
         src_w = None
         if kind in ("blend_toward", "amplify", "replace"):
             sp = op["source"]

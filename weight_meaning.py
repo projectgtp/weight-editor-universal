@@ -772,6 +772,10 @@ def explain_value_in_array(name, arr, value, group=None, role=None,
     arr = np.asarray(arr, dtype=np.float64)
     flat = arr.reshape(-1)
     v = float(value)
+    if not np.isfinite(v):
+        raise ValueError(
+            f"value {value} finite na: inf/nan weight er "
+            f"mane nai, explain refuse")
     mean, std = float(flat.mean()), float(flat.std())
     med = float(np.median(flat))
     mad = float(np.median(np.abs(flat - med)))

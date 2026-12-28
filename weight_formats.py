@@ -2530,9 +2530,20 @@ def edit_universal(path, recipe, out_path, manifest=None):
     # edited arrays (float32), shuru te khali = raw preserve
     edited = {}
     sources = {}
-    for op in recipe["ops"]:
+    ops = recipe.get("ops") or []
+    if not ops:
+        raise ValueError("recipe ops khali: edit korar kichu nai, "
+                         "copy banano refuse")
+    for op in ops:
         kind, sel = op["op"], op.get("select", "*")
+        if kind not in ("scale", "zero", "blend_toward",
+                        "amplify", "replace"):
+            raise ValueError(f"unknown op {kind}")
         alpha = float(op.get("alpha", 0.0))
+        if not math.isfinite(alpha):
+            raise ValueError(
+                f"alpha {alpha} finite na: inf/nan weight "
+                f"banano refuse")
         src_info = src_by_name = None
         if kind in ("blend_toward", "amplify", "replace"):
             sp = op["source"]

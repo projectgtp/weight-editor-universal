@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 — unreleased (self-maintenance round 1)
+
+- Fix: recipe alpha inf/nan silently wrote inf weights; now refused.
+- Fix: empty recipe ops wrote a silent copy; now refused.
+- Fix: explain inf/nan value gave nonsense percentile; now refused.
+- Fix: CLI errors printed full tracebacks; now one-line `error: ...`
+  (set `WEIGHT_EDITOR_DEBUG=1` for traceback).
+
 ## 1.0.0 — 2026-12-28
 
 First release-ready package.
