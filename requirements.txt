@@ -1,0 +1,6 @@
+numpy>=1.24
+# Optional, sudhu ChromaMind CCAI runtime/research script er jonno
+# (weight_activation.py, weight_layer0_circuit.py, weight_channel_sae.py,
+#  weight_hex_channel.py, weight_l2_steering.py) — sathe student
+# model.py/model_v2.py o lage, package e nai:
+# torch
