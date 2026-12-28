@@ -1,0 +1,7 @@
+Third-party notices
+===================
+
+gguf_quant_tables.py contains GGUF IQ grid tables extracted from
+llama.cpp / ggml (ggml authors), used under the MIT License.
+The notice inside that file must be retained. See
+https://github.com/ggml-org/llama.cpp for the upstream license.
