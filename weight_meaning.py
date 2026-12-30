@@ -187,6 +187,8 @@ def tensor_stats(arr):
         "max_abs_over_std": _r(np.abs(flat).max() / std, 2)
         if std > 0 else None,
         "kurtosis": _r(kurt, 3), "skew": _r(skew, 3),
+        "nonfinite_count": int((~np.isfinite(flat)).sum())
+        if n else 0,
         "_sum": float(flat.sum()), "_sumsq": float((flat ** 2).sum()),
         "_zero": int((flat == 0).sum()),
         "_near_zero": int((np.abs(flat) < NEAR_ZERO).sum()),
@@ -242,7 +244,8 @@ def analyze_array(name, arr, group=None, role=None,
                     "input scale boro hole choto weight o kaj "
                     "korte pare. Hint matro, probe lagbe.",
         }
-    if _is_embedding(name, group) and arr.ndim == 2:
+    if _is_embedding(name, group) and arr.ndim == 2 \
+            and arr.size:
         norms = np.linalg.norm(arr.astype(np.float64), axis=1)
         med = float(np.median(norms))
         mad = float(np.median(np.abs(norms - med)))
@@ -267,7 +270,7 @@ def analyze_array(name, arr, group=None, role=None,
                     "row = oi token er signal shokto hote pare, "
                     "ba training e beshi chap peyeche.",
         }
-    if _is_norm(name, role) and arr.ndim == 1:
+    if _is_norm(name, role) and arr.ndim == 1 and arr.size:
         flat = arr.astype(np.float64)
         row["norm_profile"] = {
             "channels": int(flat.size),
@@ -305,10 +308,16 @@ def _aggregate(rows):
         "params": n, "tensors": len(rows),
         "mean": _r(mean), "std": _r(math.sqrt(var)),
         "norm": _r(math.sqrt(sq), 3),
-        "min": min(r["stats"]["min"] for r in rows
-                   if r["stats"]["min"] is not None),
-        "max": max(r["stats"]["max"] for r in rows
-                   if r["stats"]["max"] is not None),
+        # sob tensor NaN hole min/max None (age min() empty
+        # crash korto, meaning puro fail)
+        "min": min((r["stats"]["min"] for r in rows
+                    if r["stats"]["min"] is not None),
+                   default=None),
+        "max": max((r["stats"]["max"] for r in rows
+                    if r["stats"]["max"] is not None),
+                   default=None),
+        "nonfinite_count": sum(
+            r["stats"].get("nonfinite_count", 0) for r in rows),
         "zero_frac": _r(sum(r["stats"]["_zero"] for r in rows) / n, 6),
         "near_zero_frac": _r(
             sum(r["stats"]["_near_zero"] for r in rows) / n, 6),
@@ -378,6 +387,15 @@ def editor_hints(rows, cosines, layers=None):
 
     for r in rows:
         st = r["stats"]
+        if st.get("nonfinite_count"):
+            add("nonfinite-weights", r["name"],
+                f"{st['nonfinite_count']} ta NaN/Inf weight "
+                f"({r['params']} er moddhe) -- stats oi tensor "
+                f"e bishwasjoggo na, model corrupt/training "
+                f"diverge hote pare",
+                "age checkpoint/source verify; edit lagle zero "
+                "op diye porishkar kore frozen exam",
+                3)
         # choto 1D bias/norm e % noisy (192 te 2 ta = 1%),
         # tai boro tensor + jothesto count chara hint na
         if (st["outlier_frac_5mad"] or 0) > 0.01 \
@@ -771,6 +789,10 @@ def explain_value_in_array(name, arr, value, group=None, role=None,
         role = role or r
     arr = np.asarray(arr, dtype=np.float64)
     flat = arr.reshape(-1)
+    if not flat.size:
+        raise ValueError(
+            f"{name} khali tensor (0 element), distribution "
+            f"nai -- explain refuse")
     v = float(value)
     if not np.isfinite(v):
         raise ValueError(
@@ -828,6 +850,7 @@ def explain_value_in_array(name, arr, value, group=None, role=None,
             "tensor_median": _r(med), "tensor_mad": _r(mad),
             "tensor_min": _r(flat.min(), 4),
             "tensor_max": _r(flat.max(), 4),
+            "nonfinite_count": int((~np.isfinite(flat)).sum()),
             "percentile_of_value": _r(pct, 3),
             "abs_percentile": _r(abs_pct, 3),
             "pct_weights_abs_bigger": _r(frac_abs_gt, 4),
@@ -894,6 +917,7 @@ def main():
                     help="ekta number er mane, jemon "
                          "layers.0.gatew=-0.041 (repeatable)")
     args = ap.parse_args()
+    WF.guard_report_paths([args.json, args.md], [args.ckpt])
     try:
         os.nice(10)  # training line age, ei kaj halka
     except OSError:
@@ -910,7 +934,8 @@ def main():
               f"{d['pct_weights_abs_bigger']}%, robust-z "
               f"{d['robust_z_mad']} -> {d['size_class']}")
     if explanations and not args.json and not args.md:
-        print(json.dumps(explanations, indent=1, ensure_ascii=False))
+        print(json.dumps(WF.json_safe(explanations), indent=1,
+                           ensure_ascii=False, allow_nan=False))
         return
     rep = decode_meaning(args.ckpt,
                          svd_cap_elems=args.svd_cap_elems,
@@ -928,7 +953,8 @@ def main():
         print(f"hint [{h['kind']}] {h['where']}: {h['evidence']}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
-            json.dump(rep, f, indent=1, ensure_ascii=False)
+            json.dump(WF.json_safe(rep), f, indent=1,
+                          ensure_ascii=False, allow_nan=False)
         print("json", args.json)
     if args.md:
         with open(args.md, "w", encoding="utf-8") as f:

@@ -49,13 +49,13 @@ extension (an ONNX file named `.bin` is still recognised).
 |---|---|---|---|---|
 | safetensors single | ✅ | ✅ | ✅ exact | ✅ llama/qwen/mistral/gpt2/bert/phi/phi3/neox/MoE/CLIP naming, numpy, mmap lazy |
 | safetensors sharded (index.json) | ✅ | ✅ | ✅ exact, copied shard set | ✅ same adapter |
-| GGUF float/int | ✅ | ✅ | ✅ exact | ❌ |
-| GGUF Q4_0/1 Q5_0/1 Q8_0/1 Q2_K Q3_K Q4_K Q5_K Q6_K Q8_K IQ4_NL/XS | ✅ exact dequant | ✅ | ⚠️ lossy requant + error bound | ❌ |
-| GGUF IQ2/IQ3/IQ1 grid | ✅ exact dequant | ✅ | ⚠️ lossy nearest-grid requant + error bound | ❌ |
-| GGUF TQ1_0/TQ2_0/PTQ1_0 | ✅ exact dequant | ✅ | ⚠️ lossy trit requant + error bound | ❌ |
+| GGUF float/int | ✅ | ✅ | ✅ exact | ✅ llama/qwen2/qwen3 dense forward+lens, dequant-on-demand |
+| GGUF Q4_0/1 Q5_0/1 Q8_0/1 Q2_K Q3_K Q4_K Q5_K Q6_K Q8_K IQ4_NL/XS | ✅ exact dequant | ✅ | ⚠️ lossy requant + error bound | ✅ same, dequant-on-demand |
+| GGUF IQ2/IQ3/IQ1 grid | ✅ exact dequant | ✅ | ⚠️ lossy nearest-grid requant + error bound | ✅ same, dequant-on-demand |
+| GGUF TQ1_0/TQ2_0/PTQ1_0 | ✅ exact dequant | ✅ | ⚠️ lossy trit requant + error bound | ✅ same, dequant-on-demand |
 | GGUF unknown type | ⚠️ recognised | ❌ skip with reason | ❌ refuse | ❌ |
 | CCAI (.ccai2, ChromaMind) | ✅ | ✅ | ✅ exact | ⚠️ needs torch + student model code (`WEIGHT_EDITOR_TINYAI_DIR`, see extras) |
-| ONNX embedded/external-data | ✅ | ✅ | ✅ exact; external data → self-contained output | ❌ |
+| ONNX embedded/external-data | ✅ | ✅ | ✅ exact; external data → self-contained output | ✅ pure-numpy graph forward ~90 ops, unsupported op refused by name |
 | ONNX external missing/STRING/COMPLEX/F8/INT4 | ✅ name/shape | ⚠️ skip | ❌ refuse | ❌ |
 | raw .bin + sidecar manifest JSON | ✅ | ✅ | ✅ exact + manifest copy | ❌ |
 | raw .bin without manifest | ❌ refuse (no guessing) | ❌ | ❌ | ❌ |
@@ -103,7 +103,11 @@ labels are token-id-only (`<id:N>`), never guessed.
   snapshot and fix the recipe in place → repeat until the perfect
   criteria pass → save **once** at the end. No file writes inside
   the loop; if perfect is not reached, nothing is saved (unless
-  `--save-best`, clearly labelled not perfect).
+  `--save-best`, clearly labelled not perfect). v1.2.0: multi-target
+  criteria + per-category regression floors, auto recipe search
+  (`--search grid|coordinate`), and a held-out exam gate before
+  saving (`--exam-gate`). Probe-perfect is not skill and never
+  promotes a checkpoint.
 
 ## Hybrid brain extras
 
@@ -137,9 +141,12 @@ python3 extras/hybrid-brain/test_learned_router.py
   (1,032,272 params; inspect/meaning/master runtime/edit), a real
   `torch.save` .pt (static parse, storage-patch edit), and
   SmolLM2-135M-Instruct Q4_K_M GGUF (134,515,008 params, apache-2.0;
-  inspect/edit with lossy bounds). Real HF **sharded** proof is
-  still missing — no small sharded repo was found and a large
-  download was skipped rather than faked. Other formats are proven
+  inspect/edit + v1.2.0 runtime forward/lens/generate). Real HF
+  sharded proof (2026-12-30): tiny-random-GPT2Model-sharded
+  (3 shards, 64 tensors, 83,161 params; inspect/runtime/edit,
+  original hash unchanged; random-weight test repo, local proof).
+  Real ONNX YuNet runtime parity vs onnxruntime worst diff
+  4.05e-06 (106 nodes, 53,121 params). Other formats are proven
   on synthetic fixtures + the student CCAI + a reference GGUF qwen2
   (630M inspect) + a real TFLite model (106,407 params).
 - GGUF/TFLite quantized edits are **lossy** (dequant → edit →
@@ -150,8 +157,11 @@ python3 extras/hybrid-brain/test_learned_router.py
   int16/int32 quant and INT4 edits are still refused.
 - Runtime adapter: no cap, mmap/streaming, but activations are
   allocated whole (`seq × d`) and there is no KV cache, so large
-  models are slow. DeepSeek-MoE/SigLIP/yarn-longrope refused;
-  no GGUF/ONNX/TFLite runtime adapter yet. BERT/Phi/NeoX/MoE/CLIP
+  models are slow. DeepSeek-MoE/SigLIP/yarn-longrope refused.
+  GGUF runtime: llama/qwen2/qwen3 dense only (MoE/gemma/phi3/
+  deepseek refused), no KV cache. ONNX runtime: ~90 ops, Conv
+  NCHW 4D only, LSTM/GRU/Loop/If/Attention refused by name.
+  No TFLite runtime adapter yet. BERT/Phi/NeoX/MoE/CLIP
   proof is synthetic known-value; real-checkpoint torch parity is
   pending.
 - No certain word/fact label for a single weight/neuron/feature.

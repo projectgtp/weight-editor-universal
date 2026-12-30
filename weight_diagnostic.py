@@ -84,7 +84,10 @@ def delta_stats(old, new):
         "max_abs_delta": _r(ad.max(), 6) if o.size else None,
         "frac_changed_gt_0.01": _r(float((ad > 0.01).mean()), 6),
         "frac_changed_gt_0.05": _r(float((ad > 0.05).mean()), 6),
-        "frac_exact_same": _r(float((d == 0).mean()), 6),
+        "frac_exact_same": _r(float((d == 0).mean()), 6)
+        if o.size else None,
+        "old_nonfinite": int((~np.isfinite(o)).sum()),
+        "new_nonfinite": int((~np.isfinite(n)).sum()),
         "_delta_sumsq": float((d ** 2).sum()),
         "_old_sumsq": float((o ** 2).sum()),
         "_new_sumsq": float((n ** 2).sum()),
@@ -100,8 +103,9 @@ def meaning_snapshot(arr):
     svd = WM.svd_summary(a)
     return {
         "mean": st["mean"], "std": st["std"],
-        "median_abs": _r(np.median(flat), 6),
-        "p99_abs": _r(np.percentile(flat, 99), 6),
+        "median_abs": _r(np.median(flat), 6) if flat.size else None,
+        "p99_abs": _r(np.percentile(flat, 99), 6)
+        if flat.size else None,
         "max_abs": st["max_abs"],
         "near_zero_frac": st["near_zero_frac"],
         "outlier_frac_5mad": st["outlier_frac_5mad"],
@@ -154,10 +158,20 @@ def _aggregate(rows):
         "rel_delta": _r(math.sqrt(ds / os_), 6) if os_ > 0 else None,
         "cosine": _r(dot / math.sqrt(os_ * ns), 6)
         if os_ > 0 and ns > 0 else None,
+        # NaN tensor thakle mean/max None: None*params crash
+        # na kore aggregate o None + nonfinite count shoho
         "mean_abs_delta_weighted": _r(
             sum(r["mean_abs_delta"] * r["params"] for r in rows)
-            / params, 6),
-        "max_abs_delta": max(r["max_abs_delta"] for r in rows),
+            / params, 6)
+        if params and all(r["mean_abs_delta"] is not None
+                          for r in rows) else None,
+        "max_abs_delta": max(
+            (r["max_abs_delta"] for r in rows
+             if r["max_abs_delta"] is not None), default=None),
+        "old_nonfinite": sum(r.get("old_nonfinite", 0)
+                             for r in rows),
+        "new_nonfinite": sum(r.get("new_nonfinite", 0)
+                             for r in rows),
         "_delta_sumsq": ds,
     }
 
@@ -613,6 +627,8 @@ def main():
     ap.add_argument("--md", default=None)
     ap.add_argument("--no-activation", action="store_true")
     args = ap.parse_args()
+    WF.guard_report_paths([args.json, args.md],
+                          [args.old, args.new])
     rep = diagnostic_report(args.old, args.new, args.old_label,
                             args.new_label,
                             activation=not args.no_activation)
@@ -634,7 +650,8 @@ def main():
         print("activation skipped:", rep["activation_skipped"])
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
-            json.dump(rep, f, indent=1, ensure_ascii=False)
+            json.dump(WF.json_safe(rep), f, indent=1,
+                          ensure_ascii=False, allow_nan=False)
         print("json", args.json)
     if args.md:
         with open(args.md, "w", encoding="utf-8") as f:

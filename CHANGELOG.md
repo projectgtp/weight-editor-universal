@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.2.0 — unreleased (maintenance round 2, 2026-12-30)
+
+- Add: GGUF runtime (`weight_runtime_gguf.py`): llama/qwen2/qwen3
+  dense forward + logit lens + greedy generate, dequant-on-demand
+  mmap/LRU; MoE/other arch refused by name. Real SmolLM2-135M
+  Q4_K_M proof.
+- Add: ONNX runtime (`weight_runtime_onnx.py`): pure-numpy graph
+  forward (~90 ops), external-data initializers; unsupported
+  op/domain refused by node name before running. Real YuNet
+  parity vs onnxruntime worst diff 4.05e-06.
+- Add: CLI `runtime MODEL`; master brief wires GGUF/ONNX runtime.
+- Fix: ONNX ModelProto field mapping was legacy-fixture wrong
+  (opset/producer/graph input-output); real mapping now parsed,
+  legacy fixtures still recognised.
+- Add: real sharded HF proof (tiny-random-GPT2Model-sharded,
+  3 shards/64 tensors/83,161 params, inspect/runtime/edit).
+- Upgrade: in-memory loop v2 multi-target + per-category
+  regression floors, auto recipe search (grid/coordinate,
+  in-memory rollback), held-out exam gate before save.
+- Fix (deep fuzz 159 cases + 1,100 mutations): symlink/hardlink
+  `--out`/report paths could overwrite the original; existing
+  `--out` clobber; silent inf/NaN/wrap weights; recipe `mask`
+  key silently ignored; overlapping/duplicate tensor edit;
+  corrupt safetensors/GGUF/CCAI headers; int64 params overflow;
+  NaN stats / invalid JSON; tracebacks. All refused cleanly now.
+  Behaviour change: existing `--out` is refused (new name needed).
+
 ## 1.1.0 — unreleased
 
 - Add: in-memory edit→check→fix loop v2 (`weight_editor_loop_v2.py`,

@@ -106,12 +106,12 @@ graph += f_len(1, node("MatMul", ["x", "model.embed_tokens.weight"],
 graph += f_len(1, node("Add", ["h", "lm_head.weight"], ["y"]))
 for t in initializers:
     graph += f_len(5, t)
-graph += f_len(13, f_len(1, "x"))
-graph += f_len(14, f_len(1, "y"))
+graph += f_len(11, f_len(1, "x"))  # real GraphProto input
+graph += f_len(12, f_len(1, "y"))  # real output
 onnx_bytes = (f_var(1, 8)                       # ir_version
-              + f_len(2, f_var(2, 18))          # opset ai.onnx 18
-              + f_len(3, "weight-editor-test")  # producer
-              + f_len(7, graph))
+              + f_len(2, "weight-editor-test")  # real producer_name
+              + f_len(7, graph)
+              + f_len(8, f_var(2, 18)))         # real opset_import 18
 
 onnx_path = os.path.join(TMP, "tiny.onnx")
 with open(onnx_path, "wb") as fh:

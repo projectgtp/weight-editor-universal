@@ -217,14 +217,40 @@ def runtime_summary(path, fmt, enabled=True):
         except Exception as e:
             return {"skipped": True,
                     "reason": f"HF runtime adapter fail: {e}"}
+    if fmt == "gguf":
+        # 2026-12-30 L2: GGUF dequant runtime (llama/qwen2/
+        # qwen3 dense). Onno arch/MoE hole skipped karon shoho.
+        try:
+            import weight_runtime_gguf as RG
+            tok = None
+            try:
+                import weight_tokenizer as WT
+                tok = WT.find_for_model(path)
+            except Exception:
+                tok = None
+            return RG.runtime_summary(
+                path, tokenizer=tok,
+                prompt_text="Hello world" if tok else None)
+        except Exception as e:
+            return {"skipped": True,
+                    "reason": f"GGUF runtime adapter fail: {e}"}
+    if fmt == "onnx":
+        # 2026-12-30 L2: ONNX graph runtime (numpy common op).
+        # Unsupported op hole skipped, op naam shoho.
+        try:
+            import weight_runtime_onnx as RO
+            return RO.runtime_summary(path)
+        except Exception as e:
+            return {"skipped": True,
+                    "reason": f"ONNX runtime adapter fail: {e}"}
     if fmt != "ccai":
         return {"skipped": True,
                 "reason": f"{fmt} runtime adapter nai (CCAI + "
-                          f"HF safetensors llama/qwen/gpt2 "
-                          f"adapter ache); inspect/meaning/"
-                          f"edit universal, activation er "
-                          f"jonno model runtime lagbe -- "
-                          f"fake probe na"}
+                          f"HF safetensors + GGUF llama/qwen + "
+                          f"ONNX graph adapter ache); "
+                          f"inspect/meaning/edit universal, "
+                          f"activation er jonno model runtime "
+                          f"lagbe -- fake probe na"}
     try:
         import weight_activation as WA
     except Exception as e:
@@ -336,9 +362,14 @@ def editor_brief(structure, meaning, capability, runtime,
     else:
         unknown.append(f"meaning decode skip: {meaning['reason']}")
     if not runtime.get("skipped"):
-        known.append(
-            f"runtime activation+logit lens ache, parity diff "
-            f"{runtime['parity_max_logit_diff']:.2e}")
+        if runtime.get("layers"):
+            known.append(
+                f"runtime activation+logit lens ache, parity "
+                f"diff {runtime['parity_max_logit_diff']:.2e}")
+        else:
+            known.append(
+                f"runtime graph forward ache "
+                f"({runtime.get('adapter')}), layer lens nai")
         # L0 boro rewrite hole candidate note
         if runtime["layers"]:
             l0 = runtime["layers"][0]
@@ -498,6 +529,19 @@ def render_brief(rep):
     L += ["## Runtime activation / logit lens", ""]
     if rt.get("skipped"):
         L += [f"- Skipped: {rt['reason']}", ""]
+    elif not rt.get("config"):
+        # ONNX graph runtime: layer table nai, graph summary
+        onnx = rt.get("onnx") or {}
+        L += [f"- Adapter {rt['adapter']} · nodes "
+              f"{onnx.get('nodes')} · ops "
+              f"{onnx.get('op_counts')} · params "
+              f"{rt.get('params')}", ""]
+        for name, o in (onnx.get("probe_outputs")
+                        or {}).items():
+            L.append(f"- output `{name}` shape {o['shape']} "
+                     f"mean {o.get('mean')} std "
+                     f"{o.get('std')}")
+        L += [f"- {rt['note']}", ""]
     else:
         cfg = rt["config"]
         L += [f"- Adapter {rt['adapter']} · d{cfg['d_model']} "
@@ -566,6 +610,8 @@ def main():
     ap.add_argument("--svd-cap-elems", type=int,
                     default=2_000_000)
     args = ap.parse_args()
+    WF.guard_report_paths([args.brief, args.json],
+                          [args.model, args.manifest])
     try:
         os.nice(10)
     except OSError:
@@ -590,7 +636,8 @@ def main():
         print("brief", args.brief)
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
-            json.dump(rep, f, indent=1, ensure_ascii=False)
+            json.dump(WF.json_safe(rep), f, indent=1,
+                          ensure_ascii=False, allow_nan=False)
         print("json", args.json)
     if not args.brief and not args.json:
         print(render_brief(rep))

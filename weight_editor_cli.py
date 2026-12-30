@@ -12,6 +12,10 @@ Subcommands (extra flags pass through to the module):
   edit       MODEL --recipe recipe.json --out NEWFILE
                    [--source OLD] [--manifest M.json]
                    [--json out.json] [--md out.md]
+  runtime    MODEL [--ids 1,2,3] [--generate N] [--json out.json]
+                   (GGUF llama/qwen dequant forward+logit lens,
+                   ONNX graph forward, safetensors HF runtime;
+                   format magic diye chena hoy)
   loop2      --model COPY.ccai2 --source OLDER.ccai2
                    --out NEWFILE [--alpha-start 0.6]
                    [--max-iter 8] [--save-best]
@@ -112,6 +116,33 @@ def main(argv=None):
         sys.argv = ["weight_diagnostic.py"] + rest
         return weight_diagnostic.main() or 0
 
+    if cmd == "runtime":
+        got = _need_model(cmd, rest)
+        if got is None:
+            return 0
+        model, extra = got
+        # format magic diye: GGUF / safetensors / ONNX protobuf
+        with open(model, "rb") as f:
+            head = f.read(16)
+        if head[:4] == b"GGUF":
+            import weight_runtime_gguf as RG
+            sys.argv = ["weight_runtime_gguf.py",
+                        "--ckpt", model] + extra
+            return RG.main()
+        is_st = False
+        if len(head) >= 9:
+            hlen = struct.unpack("<Q", head[:8])[0]
+            is_st = 1 < hlen < (1 << 28) and head[8:9] == b"{"
+        if is_st or os.path.isdir(model):
+            import weight_runtime_hf as RH
+            sys.argv = ["weight_runtime_hf.py",
+                        "--ckpt", model] + extra
+            return RH.main()
+        import weight_runtime_onnx as RO
+        sys.argv = ["weight_runtime_onnx.py",
+                    "--ckpt", model] + extra
+        return RO.main()
+
     if cmd in ("loop2", "loop"):
         if not rest or rest[0] in ("-h", "--help"):
             print(HELP)
@@ -127,8 +158,9 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (ValueError, AssertionError, FileNotFoundError,
-            KeyError, struct.error, json.JSONDecodeError) as e:
+    except (ValueError, AssertionError, OSError,
+            KeyError, struct.error, json.JSONDecodeError,
+            OverflowError) as e:
         if os.environ.get("WEIGHT_EDITOR_DEBUG"):
             raise
         print(f"error: {e}", file=sys.stderr)

@@ -108,6 +108,71 @@ def md5(path):
     return h.hexdigest()
 
 
+def same_path(a, b):
+    """Duto path ek-i file kina: symlink/hardlink shoho.
+    abspath compare symlink diye bypass hoto (out symlink ->
+    model hole original overwrite hoye jeto, hash check pore
+    dhora porto kintu tokhon file sesh). realpath + samefile
+    (hardlink) dutoi lage."""
+    if not a or not b:
+        return False
+    if os.path.realpath(a) == os.path.realpath(b):
+        return True
+    try:
+        return os.path.exists(a) and os.path.exists(b) \
+            and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def guard_report_paths(outputs, inputs):
+    """--json/--md/--brief jeno model/source/out/recipe file
+    overwrite na kore (inspect read-only bole --json MODEL
+    dile model-i json hoye jeto). Symlink/hardlink shoho."""
+    for out in outputs:
+        if not out:
+            continue
+        for inp in inputs:
+            if inp and same_path(out, inp):
+                raise ValueError(
+                    f"report output {out} input file {inp} ke "
+                    f"overwrite korbe, refuse -- alada naam dao")
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _prod(shape):
+    """Exact python-int product (np.prod int64 wrap kore:
+    [2^40,2^40] -> 0 params, fake report hoto)."""
+    n = 1
+    for d in shape:
+        n *= int(d)
+    return n
+
+
+def json_safe(obj):
+    """Non-finite float -> None (strict JSON e NaN/Infinity
+    literal invalid, onno parser e bhenge jay)."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [json_safe(v) for v in obj]
+    return obj
+
+
+def _check_shape(shape, name="tensor"):
+    if not isinstance(shape, (list, tuple)) or \
+            not all(_is_int(d) and d >= 0 for d in shape):
+        raise ValueError(
+            f"{name} shape {shape!r} bhul: non-negative int "
+            f"list lagbe (negative/float/string dim refuse)")
+    return [int(d) for d in shape]
+
+
 # ---------------- dtype helpers ----------------
 
 def bf16_to_f32(u16):
@@ -180,12 +245,21 @@ class _Reader:
 
     def take(self, fmt):
         size = struct.calcsize(fmt)
+        if self.off + size > len(self.d):
+            raise ValueError(
+                "gguf header truncated/corrupt: "
+                f"offset {self.off}+{size} header bytes "
+                f"{len(self.d)} er baire")
         vals = struct.unpack_from(fmt, self.d, self.off)
         self.off += size
         return vals[0] if len(vals) == 1 else vals
 
     def string(self):
         n = self.take("<Q")
+        if n > len(self.d) - self.off:
+            raise ValueError(
+                f"gguf string len {n} header er baire "
+                f"(truncated/corrupt)")
         s = self.d[self.off:self.off + n].decode("utf-8", "replace")
         self.off += n
         return s
@@ -199,37 +273,71 @@ def _gguf_value(r, vtype):
     if vtype == 9:
         etype = r.take("<I")
         count = r.take("<Q")
+        if etype == 9:
+            raise ValueError("gguf metadata nested array "
+                             "supported na, corrupt hote pare")
+        if count > len(r.d):
+            raise ValueError(
+                f"gguf metadata array count {count} impossible "
+                f"(header {len(r.d)} bytes)")
         vals = [_gguf_value(r, etype) for _ in range(count)]
         # lomba array (tokenizer vocab) report e choto rakhi
         if count > 16:
             return {"array_len": count, "head": vals[:4]}
         return vals
+    if vtype not in fmt:
+        raise ValueError(f"gguf metadata value type {vtype} unknown")
     return r.take(fmt[vtype])
 
 
 def parse_gguf(path):
+    fsize = os.path.getsize(path)
     with open(path, "rb") as f:
         head = f.read(1 << 26)  # header+metadata sadharonoto choto
     assert head[:4] == b"GGUF", "bad gguf magic"
     r = _Reader(head)
     r.off = 4
     version = r.take("<I")
+    if version not in (2, 3):
+        raise ValueError(
+            f"gguf version {version} supported na (2/3 lagbe; "
+            f"v1 er dims layout alada, guess kore pora hobe na)")
     tensor_count = r.take("<Q")
     kv_count = r.take("<Q")
+    # prottek entry kompokkhe koyek byte: count header er
+    # cheye boro hole corrupt (range(huge) OverflowError/hang)
+    if tensor_count > len(head) or kv_count > len(head):
+        raise ValueError(
+            f"gguf tensor_count {tensor_count}/kv_count "
+            f"{kv_count} impossible (header {len(head)} bytes, "
+            f"truncated/corrupt)")
     meta = {}
     for _ in range(kv_count):
         key = r.string()
         meta[key] = _gguf_value(r, r.take("<I"))
     tensors = []
+    seen = set()
     for _ in range(tensor_count):
         name = r.string()
+        if not name or name in seen:
+            raise ValueError(
+                f"gguf tensor name duplicate/khali {name!r}, "
+                f"edit ambiguous refuse")
+        seen.add(name)
         n_dims = r.take("<I")
+        if n_dims > 8:
+            raise ValueError(
+                f"gguf {name} n_dims {n_dims} obastob (max 8)")
         dims = [r.take("<Q") for _ in range(n_dims)]
         ttype = r.take("<I")
         offset = r.take("<Q")
         tname, be, bb = GGUF_TYPES.get(ttype, (f"TYPE{ttype}", 1, 1))
-        elems = int(np.prod(dims)) if dims else 1
-        nbytes = elems // be * bb
+        elems = _prod(dims) if dims else 1
+        known = ttype in GGUF_TYPES
+        block_ok = elems % be == 0
+        nbytes = elems // be * bb if block_ok else \
+            (elems + be - 1) // be * bb
+        editable = tname in GGUF_EDITABLE and block_ok
         tensors.append({
             "name": name, "shape": list(reversed(dims)),
             "gguf_dims": dims, "dtype": tname, "type_id": ttype,
@@ -237,11 +345,16 @@ def parse_gguf(path):
             "quantized": tname not in ("F32", "F16", "BF16",
                                        "F64", "I8", "I16", "I32",
                                        "I64"),
-            "editable": tname in GGUF_EDITABLE,
-            "decode_supported": tname in GGUF_DECODE,
+            "editable": editable,
+            "decode_supported": tname in GGUF_DECODE and block_ok,
             "edit_lossy": tname in _GQ.EDITABLE_QUANT,
         })
-        if tname in _GQ.DECODE_ONLY:
+        if not block_ok:
+            tensors[-1]["_params_suspect"] = True
+            tensors[-1]["edit_refuse_reason"] = (
+                f"{name} elems {elems} {tname} block {be} diye "
+                f"bhag jay na, corrupt shape -- decode/edit refuse")
+        elif tname in _GQ.DECODE_ONLY:
             tensors[-1]["edit_refuse_reason"] = (
                 f"quantized {tname} decode-only: grid requant "
                 f"quality proof nai, edit refuse")
@@ -249,12 +362,43 @@ def parse_gguf(path):
             tensors[-1]["edit_refuse_reason"] = (
                 f"quantized {tname} decode/edit supported na, "
                 f"guess kore fake edit hobe na")
-    alignment = int(meta.get("general.alignment", 32))
+        tensors[-1]["_known_type"] = known
+    alignment = meta.get("general.alignment", 32)
+    if not _is_int(alignment) or alignment < 1 \
+            or alignment > (1 << 20) \
+            or alignment & (alignment - 1):
+        raise ValueError(
+            f"gguf general.alignment {alignment!r} bhul: "
+            f"power-of-two int lagbe (0/negative/string hole "
+            f"data offset bhul jaygay pore)")
     data_start = (r.off + alignment - 1) // alignment * alignment
     for t in tensors:
         t["file_offset"] = data_start + t["offset"]
         g, role = infer_group_role(t["name"])
         t["group"], t["role"] = g, role
+        if t.pop("_known_type") and \
+                t["file_offset"] + t["bytes"] > fsize:
+            t["editable"] = False
+            t["decode_supported"] = False
+            t["_params_suspect"] = True
+            t["edit_refuse_reason"] = (
+                f"{t['name']} data offset {t['file_offset']}+"
+                f"{t['bytes']} file size {fsize} er baire "
+                f"(truncated/corrupt) -- decode/edit refuse")
+    # overlapping data span: ekta edit korle onno tao bodlabe
+    spans = sorted((t["file_offset"],
+                    t["file_offset"] + t["bytes"], t["name"])
+                   for t in tensors if t["bytes"])
+    overlapped = set()
+    for (s1, e1, n1), (s2, e2, n2) in zip(spans, spans[1:]):
+        if s2 < e1:
+            overlapped.update((n1, n2))
+    for t in tensors:
+        if t["name"] in overlapped and t["editable"]:
+            t["editable"] = False
+            t["edit_refuse_reason"] = (
+                f"{t['name']} data span onno tensor er sathe "
+                f"overlap (tied/shared), edit ambiguous refuse")
     return {"format": "gguf", "version": version, "metadata": meta,
             "alignment": alignment, "data_start": data_start,
             "tensors": tensors}
@@ -299,26 +443,89 @@ def gguf_encode(arr, dtype):
 
 # ---------------- safetensors ----------------
 
+def _no_dup_object(pairs):
+    obj = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(
+                f"safetensors header e duplicate key {k!r}, "
+                f"konti asol guess hobe na -- refuse")
+        obj[k] = v
+    return obj
+
+
 def parse_safetensors(path):
+    fsize = os.path.getsize(path)
     with open(path, "rb") as f:
         raw_head = f.read(8)
+        if len(raw_head) < 8:
+            raise ValueError("safetensors header truncated")
         hlen = struct.unpack("<Q", raw_head)[0]
         assert 0 < hlen < (1 << 28), "bad safetensors header len"
-        header = json.loads(f.read(hlen).decode("utf-8"))
+        raw_header = f.read(hlen)
+        if len(raw_header) < hlen:
+            raise ValueError("safetensors header truncated")
+        header = json.loads(raw_header.decode("utf-8"),
+                            object_pairs_hook=_no_dup_object)
+    if not isinstance(header, dict):
+        raise ValueError("safetensors header JSON object na")
     data_start = 8 + hlen
     meta = header.pop("__metadata__", {})
+    if not isinstance(meta, dict):
+        raise ValueError("safetensors __metadata__ object na")
+    if not header:
+        raise ValueError("safetensors e kono tensor nai (khali model)")
     tensors = []
     for name, info in header.items():
-        s, e = info["data_offsets"]
-        shape = info["shape"]
+        if not isinstance(info, dict):
+            raise ValueError(f"safetensors {name} entry object na")
+        dtype = info.get("dtype")
+        if not isinstance(dtype, str) or not dtype:
+            raise ValueError(f"safetensors {name} dtype nai/bhul")
+        shape = _check_shape(info.get("shape"), name)
+        offsets = info.get("data_offsets")
+        if not isinstance(offsets, (list, tuple)) \
+                or len(offsets) != 2 \
+                or not all(_is_int(x) for x in offsets):
+            raise ValueError(
+                f"safetensors {name} data_offsets {offsets!r} bhul")
+        s, e = offsets
+        if not (0 <= s <= e <= fsize - data_start):
+            raise ValueError(
+                f"safetensors {name} data_offsets [{s},{e}] "
+                f"data region {fsize - data_start} bytes er baire "
+                f"(negative/reversed/truncated)")
+        params = _prod(shape) if shape else 1
+        editable = dtype in ST_DTYPES
+        reason = None
+        if editable and e - s != params * ST_DTYPES[dtype][1]:
+            editable = False
+            reason = (f"{name} bytes {e - s} shape/dtype er "
+                      f"{params * ST_DTYPES[dtype][1]} er sathe "
+                      f"mile na -- decode/edit refuse")
         g, role = infer_group_role(name)
         tensors.append({
-            "name": name, "shape": shape, "dtype": info["dtype"],
-            "params": int(np.prod(shape)) if shape else 1,
+            "name": name, "shape": shape, "dtype": dtype,
+            "params": params,
             "offset": s, "bytes": e - s, "file_offset": data_start + s,
-            "quantized": False, "editable": info["dtype"] in ST_DTYPES,
+            "quantized": False, "editable": editable,
             "group": g, "role": role,
+            **({"edit_refuse_reason": reason} if reason else {}),
+            **({"decode_supported": False,
+                "_params_suspect": True} if reason else {}),
         })
+    spans = sorted((t["offset"], t["offset"] + t["bytes"],
+                    t["name"]) for t in tensors if t["bytes"])
+    overlapped = set()
+    for (s1, e1, n1), (s2, e2, n2) in zip(spans, spans[1:]):
+        if s2 < e1:
+            overlapped.update((n1, n2))
+    for t in tensors:
+        if t["name"] in overlapped and t["editable"]:
+            t["editable"] = False
+            t["edit_refuse_reason"] = (
+                f"{t['name']} data span onno tensor er sathe "
+                f"overlap (tied/shared), edit ambiguous refuse")
     return {"format": "safetensors", "metadata": meta,
             "data_start": data_start, "header": header,
             "tensors": tensors}
@@ -330,8 +537,25 @@ def parse_ccai(path):
     with open(path, "rb") as f:
         head = f.read(32)
     assert head[:4] == b"CCAI", "bad ccai magic"
+    if len(head) < 32:
+        raise ValueError("ccai header truncated (32 bytes lagbe)")
     ver, d, nl, nh, ctx, vocab, mlp = struct.unpack_from("<7I", head, 4)
     assert ver == 2, f"ccai version {ver} supported na"
+    if not all(x > 0 for x in (d, nl, nh, ctx, vocab, mlp)):
+        raise ValueError(
+            f"ccai config bhul: d={d} nl={nl} nh={nh} ctx={ctx} "
+            f"vocab={vocab} mlp={mlp} (sob >0 lagbe)")
+    # file size diye agei verify: huge nl/d hole shape list
+    # banate giye hang/memory sesh hoto
+    per_layer = d + 3 * d * d + 3 * d + d * d + d + d \
+        + d * mlp + d * mlp + mlp * d
+    total_params = vocab * d + nl * per_layer + d + vocab
+    expected = 32 + 4 * total_params
+    fsize = os.path.getsize(path)
+    if fsize < expected:
+        raise ValueError(
+            f"ccai truncated: config onujayi {expected} bytes "
+            f"lagbe, file {fsize} bytes")
     shapes = [("tokEmb", [vocab, d])]
     for i in range(nl):
         p = f"layers.{i}."
@@ -343,7 +567,7 @@ def parse_ccai(path):
     shapes += [("finalRmsw", [d]), ("headb", [vocab])]
     tensors, off = [], 32
     for name, shape in shapes:
-        elems = int(np.prod(shape))
+        elems = _prod(shape)
         g, role = infer_group_role(name)
         if name == "tokEmb":
             g = "tokEmb"
@@ -454,9 +678,11 @@ def _signed(v, bits):
 # 6 string_data, 7 int64_data, 8 name, 9 raw_data,
 # 10 double_data, 11 uint64_data, 13 external_data,
 # 14 data_location (1=EXTERNAL). GraphProto: 1 node, 2 name,
-# 5 initializer, 13 input, 14 output. ModelProto: 1 ir_version,
-# 2 opset_import, 3 producer_name, 4 producer_version,
-# 6 model_version, 7 graph, 8 metadata_props.
+# 5 initializer, 11 input, 12 output (legacy synthetic fixture:
+# 13/14). ModelProto REAL: 1 ir_version, 2 producer_name,
+# 3 producer_version, 4 domain, 5 model_version, 7 graph,
+# 8 opset_import, 14 metadata_props. Legacy fixture mapping
+# (2 opset, 3 producer, 8 metadata) o support, detect kore.
 
 ONNX_DTYPES = {  # id -> (onnx name, safetensors dtype or None)
     0: ("UNDEFINED", None), 1: ("FLOAT", "F32"),
@@ -529,7 +755,7 @@ def _onnx_tensor(data, f, base_dir="."):
     assert all(0 <= d < (1 << 40) for d in dims), \
         f"onnx dims obastob {dims}"
     dname, st_dtype = ONNX_DTYPES[dtype_id]
-    params = int(np.prod(dims)) if dims else 1
+    params = _prod(dims) if dims else 1
     payload = sum(e - s for s, e in chunks)
     is_external = location == 1 or bool(external)
     # external-data resolve (read-only): location model er pashe,
@@ -596,6 +822,26 @@ def _onnx_tensor(data, f, base_dir="."):
         editable = False
         reason = (f"raw_data bytes {payload} shape/dtype er "
                   f"sathe mile na -- edit refuse")
+    elif storage in ("float_data", "double_data",
+                     "int32_data", "int64_data", "uint64_data"):
+        # storage element count shape er sathe na mille inspect
+        # stats decode e crash korto; ekhanei refuse mark
+        if storage == "float_data":
+            count = payload // 4 if payload % 4 == 0 else -1
+        elif storage == "double_data":
+            count = payload // 8 if payload % 8 == 0 else -1
+        else:
+            count = 0
+            for s, e in chunks:
+                pos = s
+                while pos < e:
+                    _v, pos = _pb_varint(data, pos, e)
+                    count += 1
+        if count != params:
+            editable = False
+            reason = (f"{storage} element count {count} params "
+                      f"{params} er sathe mile na -- "
+                      f"decode/edit refuse")
     g, role = infer_group_role(name) if name else \
         ("other", "unnamed initializer")
     return {
@@ -620,6 +866,7 @@ def _onnx_tensor(data, f, base_dir="."):
         "_external_offset": ext_offset,
         "_external_length": ext_length,
         "_tensor_start": f["vstart"], "_tensor_end": f["vend"],
+        "_params_suspect": bool(reason and "mile na" in reason),
     }
 
 
@@ -632,37 +879,61 @@ def parse_onnx(path):
         raise ValueError(f"onnx protobuf parse fail: {e}")
     meta, graph_f = {}, None
     opsets = []
+    # real mapping detect: field 8 opset / 14 metadata thakle real;
+    # field 2 printable string hole producer (real), na hole legacy opset
+    real = any(f["num"] in (8, 14) and f["wire"] == 2
+               for f in top)
+    if not real:
+        for f in top:
+            if f["num"] == 2 and f["wire"] == 2:
+                raw = data[f["vstart"]:f["vend"]]
+                if raw and all(32 <= b < 127 for b in raw):
+                    real = True
+    meta["field_mapping"] = "real" if real else "legacy-fixture"
+    def _opset(f):
+        dom, ver = "", None
+        for e in _pb_parse(data, f["vstart"], f["vend"]):
+            if e["num"] == 1:
+                dom = _pb_str(data, e)
+            elif e["num"] == 2:
+                ver = e["value"]
+        opsets.append({"domain": dom or "ai.onnx",
+                       "version": ver})
+    def _meta_kv(f):
+        k = v = ""
+        for e in _pb_parse(data, f["vstart"], f["vend"]):
+            if e["num"] == 1:
+                k = _pb_str(data, e)
+            elif e["num"] == 2:
+                v = _pb_str(data, e)
+        if k:
+            meta.setdefault("metadata_props", {})[k] = v
     for f in top:
         if f["num"] == 1 and f["wire"] == 0:
             meta["ir_version"] = f["value"]
-        elif f["num"] == 2 and f["wire"] == 2:
-            dom, ver = "", None
-            for e in _pb_parse(data, f["vstart"], f["vend"]):
-                if e["num"] == 1:
-                    dom = _pb_str(data, e)
-                elif e["num"] == 2:
-                    ver = e["value"]
-            opsets.append({"domain": dom or "ai.onnx",
-                           "version": ver})
-        elif f["num"] == 3:
-            meta["producer_name"] = _pb_str(data, f)
-        elif f["num"] == 4:
-            meta["producer_version"] = _pb_str(data, f)
-        elif f["num"] == 6 and f["wire"] == 0:
-            meta["model_version"] = f["value"]
         elif f["num"] == 7 and f["wire"] == 2:
             assert graph_f is None, "onnx e ekadhik graph"
             graph_f = f
-        elif f["num"] == 8 and f["wire"] == 2:
-            kv = _pb_parse(data, f["vstart"], f["vend"])
-            k = v = ""
-            for e in kv:
-                if e["num"] == 1:
-                    k = _pb_str(data, e)
-                elif e["num"] == 2:
-                    v = _pb_str(data, e)
-            if k:
-                meta.setdefault("metadata_props", {})[k] = v
+        elif real and f["num"] == 2 and f["wire"] == 2:
+            meta["producer_name"] = _pb_str(data, f)
+        elif real and f["num"] == 3 and f["wire"] == 2:
+            meta["producer_version"] = _pb_str(data, f)
+        elif real and f["num"] == 5 and f["wire"] == 0:
+            meta["model_version"] = f["value"]
+        elif real and f["num"] == 8 and f["wire"] == 2:
+            _opset(f)
+        elif real and f["num"] == 14 and f["wire"] == 2:
+            _meta_kv(f)
+        elif not real and f["num"] == 2 and f["wire"] == 2:
+            _opset(f)
+        elif not real and f["num"] == 3 and f["wire"] == 2:
+            meta["producer_name"] = _pb_str(data, f)
+        elif not real and f["num"] == 4 and f["wire"] == 2:
+            meta["producer_version"] = _pb_str(data, f)
+        elif not real and f["num"] == 6 and f["wire"] == 0:
+            meta["model_version"] = f["value"]
+        elif not real and f["num"] == 8 and f["wire"] == 2:
+            _meta_kv(f)
     assert graph_f is not None, "onnx graph (field 7) nai"
     assert 1 <= meta.get("ir_version", 0) <= 20, \
         "onnx ir_version nai/obastob"
@@ -686,10 +957,10 @@ def parse_onnx(path):
                 data, f,
                 base_dir=os.path.dirname(
                     os.path.abspath(path))))
-        elif f["num"] in (13, 14):
+        elif f["num"] in ((11, 12) if real else (13, 14)):
             for e in _pb_parse(data, f["vstart"], f["vend"]):
                 if e["num"] == 1:
-                    (inputs if f["num"] == 13
+                    (inputs if f["num"] in (11, 13)
                      else outputs).append(_pb_str(data, e))
                     break
     assert nodes or tensors or inputs, \
@@ -860,8 +1131,7 @@ def _parse_npy_header(raw, entry):
     descr = header["descr"]
     assert isinstance(descr, str), \
         f"{entry}: structured descr {descr!r} supported na"
-    shape = [int(d) for d in header["shape"]]
-    assert all(d >= 0 for d in shape), f"{entry}: shape bhul"
+    shape = _check_shape(header.get("shape"), entry)
     return descr, bool(header.get("fortran_order", False)), \
         shape, hstart + hlen
 
@@ -913,7 +1183,7 @@ def parse_npz(path):
             descr, fortran, shape, data_off = \
                 _parse_npy_header(raw, entry)
             st, itemsize, reason = _npy_dtype(descr)
-            params = int(np.prod(shape)) if shape else 1
+            params = _prod(shape) if shape else 1
             payload = len(raw) - data_off
             editable = reason is None
             if editable and payload != params * itemsize:
@@ -933,6 +1203,8 @@ def parse_npz(path):
                 "entry": entry,
                 "_descr": descr, "_fortran_order": fortran,
                 "_data_offset": data_off,
+                "_params_suspect": bool(
+                    reason and "mile" in reason),
             })
     assert tensors, "npz e .npy entry nai"
     warnings = []
@@ -1035,7 +1307,16 @@ def parse_sharded_safetensors(path):
     with open(index_path, encoding="utf-8") as fh:
         doc = json.load(fh)
     weight_map = doc["weight_map"]
-    total_size = (doc.get("metadata") or {}).get("total_size")
+    if not isinstance(weight_map, dict) or not weight_map or \
+            not all(isinstance(k, str) and k
+                    and isinstance(v, str) and v
+                    for k, v in weight_map.items()):
+        raise ValueError(
+            "shard index weight_map bhul: {tensor_name: "
+            "shard_file_string} lagbe")
+    total_size = (doc.get("metadata") or {}).get("total_size") \
+        if isinstance(doc.get("metadata"), (dict, type(None))) \
+        else None
     shard_names = sorted(set(weight_map.values()))
     shard_info, missing, refused_shards = {}, [], []
     for shard in shard_names:
@@ -1162,20 +1443,30 @@ def parse_raw_bin(path, manifest=None):
     fsize = os.path.getsize(path)
     tensors, cursor, seen = [], 0, set()
     for spec in raw_tensors:
-        name = spec["name"]
-        assert name and name not in seen, \
-            f"manifest tensor name duplicate/khali {name!r}"
+        if not isinstance(spec, dict):
+            raise ValueError(
+                f"manifest tensor spec object na: {spec!r}")
+        name = spec.get("name")
+        if not isinstance(name, str) or not name \
+                or name in seen:
+            raise ValueError(
+                f"manifest tensor name duplicate/khali/bhul "
+                f"{name!r}")
         seen.add(name)
+        if not isinstance(spec.get("dtype"), str):
+            raise ValueError(f"manifest {name} dtype string na")
         dtype = RAW_DTYPE_ALIASES.get(
-            str(spec["dtype"]).lower(),
-            str(spec["dtype"]).upper())
+            spec["dtype"].lower(), spec["dtype"].upper())
         assert dtype in ST_DTYPES, \
             f"manifest dtype {spec['dtype']!r} supported na"
-        shape = [int(d) for d in spec["shape"]]
-        assert all(d >= 0 for d in shape), f"{name} shape bhul"
-        params = int(np.prod(shape)) if shape else 1
+        shape = _check_shape(spec.get("shape"), name)
+        params = _prod(shape) if shape else 1
         nbytes = params * ST_DTYPES[dtype][1]
-        offset = int(spec.get("offset", cursor))
+        offset = spec.get("offset", cursor)
+        if not _is_int(offset):
+            raise ValueError(
+                f"manifest {name} offset {offset!r} int na "
+                f"(float/bool offset chupchap truncate hobe na)")
         assert 0 <= offset and offset + nbytes <= fsize, \
             f"{name} offset {offset}+{nbytes} file size " \
             f"{fsize} er baire"
@@ -1623,7 +1914,7 @@ def parse_tflite(path):
             rt["type_id"], (f"TYPE{rt['type_id']}", None, None))
         shape = rt["shape"]
         shape_known = all(d >= 0 for d in shape)
-        params = int(np.prod(shape)) if shape else 1
+        params = _prod(shape) if shape else 1
         if not shape_known:
             params = 0
         b = buffers[rt["buffer_index"]] \
@@ -2167,7 +2458,7 @@ def _pytorch_zip_tensors(path, infos, names, meta):
         if any(d < 0 for d in shape):
             meta["static_map"] = f"{name} shape negative {shape}"
             return None
-        params = int(np.prod(shape)) if shape else 1
+        params = _prod(shape) if shape else 1
         offset = t["storage_offset"]
         stride = t["stride"]
         contiguous = stride is None or \
@@ -2415,13 +2706,23 @@ def inspect_universal(path, stats_cap_bytes=64 << 20,
             arr = read_tensor(path, info, t)
             if arr is not None and arr.size:
                 a = arr.astype(np.float64)
+                nonfinite = int((~np.isfinite(a)).sum())
+
+                def _fin(x, nd):
+                    x = float(x)
+                    return round(x, nd) if math.isfinite(x) else None
                 row.update({
-                    "mean": round(float(a.mean()), 6),
-                    "std": round(float(a.std()), 6),
-                    "min": round(float(a.min()), 4),
-                    "max": round(float(a.max()), 4),
-                    "norm": round(float(np.linalg.norm(a)), 3),
+                    "mean": _fin(a.mean(), 6),
+                    "std": _fin(a.std(), 6),
+                    "min": _fin(a.min(), 4),
+                    "max": _fin(a.max(), 4),
+                    "norm": _fin(np.linalg.norm(a), 3),
                 })
+                if nonfinite:
+                    # NaN/Inf weight ache: stats None, count
+                    # shoho -- json e NaN literal (invalid
+                    # strict JSON) jabe na, lukano o hobe na
+                    row["nonfinite_count"] = nonfinite
         tensors.append(row)
     groups = {}
     for t in tensors:
@@ -2440,6 +2741,13 @@ def inspect_universal(path, stats_cap_bytes=64 << 20,
             v = {"count": len(v),
                  "head": dict(list(v.items())[:8])}
         meta_small[k] = v
+    suspect = [t["name"] for t in info["tensors"]
+               if t.get("_params_suspect")]
+    warnings = list(info.get("warnings", []))
+    if suspect:
+        warnings.append(
+            f"corrupt tensor {suspect}: shape/bytes mile na, "
+            f"params_known=false (params jogfol bishwasjoggo na)")
     hash_path = info.get("_index_path", path)
     total_bytes = (meta.get("shard_bytes_present", 0)
                    + os.path.getsize(hash_path)) \
@@ -2448,11 +2756,12 @@ def inspect_universal(path, stats_cap_bytes=64 << 20,
     return {
         "schema": "chromamind.weight-editor/3-universal",
         "checkpoint": path, "format": info["format"],
-        "params_known": meta.get("params_known", True),
-        "warnings": info.get("warnings", []),
+        "params_known": meta.get("params_known", True)
+        and not suspect,
+        "warnings": warnings,
         "sha256": sha256(hash_path), "md5": md5(hash_path),
         "bytes": total_bytes,
-        "metadata": meta_small,
+        "metadata": json_safe(meta_small),
         "params": sum(t["params"] for t in tensors),
         "tensor_count": len(tensors),
         "dtype_counts": {d: sum(1 for t in tensors
@@ -2471,9 +2780,25 @@ def edit_universal(path, recipe, out_path, manifest=None):
     index.json path): puro shard set + index copy hoye edited
     tensor copied shard e patch hoy. ONNX external thakle
     output self-contained embedded, resolve na hole refuse."""
-    assert os.path.abspath(out_path) != os.path.abspath(path), \
-        "out == input, original overwrite refuse"
+    if same_path(out_path, path):
+        raise ValueError(
+            "out == input (symlink/hardlink shoho), original "
+            "overwrite refuse")
     info = parse(path, manifest=manifest)
+    if info["format"] != "safetensors-sharded":
+        # backup-copy semantics: existing file chupchap
+        # clobber hobe na (sharded/manifest e age thekei chilo)
+        if os.path.lexists(out_path):
+            raise ValueError(
+                f"output age thekei ache {out_path}, overwrite "
+                f"refuse -- notun naam dao ba age soriye nao")
+        for t in info["tensors"]:
+            ext = t.get("_external_path")
+            if ext and same_path(out_path, ext):
+                raise ValueError(
+                    "out == onnx external data file, overwrite refuse")
+        if manifest and same_path(out_path, manifest):
+            raise ValueError("out == manifest, overwrite refuse")
     if info.get("edit_refuse_reason"):
         raise ValueError(info["edit_refuse_reason"])
     shard_out_dir = shard_index_out = None
@@ -2493,13 +2818,17 @@ def edit_universal(path, recipe, out_path, manifest=None):
             shard_index_out = os.path.join(
                 shard_out_dir,
                 os.path.basename(info["_index_path"]))
-        assert shard_out_dir != info["_base_dir"], \
+        if os.path.isfile(shard_out_dir):
+            raise ValueError(
+                f"sharded output dir {shard_out_dir} age thekei "
+                f"ekta file, overwrite refuse")
+        assert os.path.realpath(shard_out_dir) != \
+            os.path.realpath(info["_base_dir"]), \
             "output dir == input dir, original shard overwrite refuse"
         for shard in meta["shards"]:
             target = os.path.join(shard_out_dir, shard)
-            assert os.path.abspath(target) not in \
-                [os.path.abspath(p)
-                 for p in info["_shard_paths"].values()], \
+            assert not any(same_path(target, p) for p in
+                           info["_shard_paths"].values()), \
                 "output shard == original shard, overwrite refuse"
             assert not os.path.exists(target), \
                 f"output shard age thekei ache {target}, " \
@@ -2520,35 +2849,67 @@ def edit_universal(path, recipe, out_path, manifest=None):
     manifest_out = None
     if info["format"] == "raw-bin":
         manifest_out = out_path + ".json"
-        assert os.path.abspath(manifest_out) != \
-            os.path.abspath(info["_manifest_path"]), \
+        assert not same_path(manifest_out,
+                             info["_manifest_path"]), \
             "output manifest == input manifest, overwrite refuse"
         assert not os.path.exists(manifest_out), \
             f"output manifest age thekei ache {manifest_out}, " \
             f"overwrite refuse"
     by_name = {t["name"]: t for t in info["tensors"]}
+    if len(by_name) != len(info["tensors"]):
+        raise ValueError(
+            "tensor name duplicate, edit ambiguous refuse")
     # edited arrays (float32), shuru te khali = raw preserve
     edited = {}
     sources = {}
-    ops = recipe.get("ops") or []
-    if not ops:
-        raise ValueError("recipe ops khali: edit korar kichu nai, "
-                         "copy banano refuse")
+    if not isinstance(recipe, dict):
+        raise ValueError(
+            f"recipe JSON object lagbe, {type(recipe).__name__} "
+            f"na")
+    ops = recipe.get("ops")
+    if not isinstance(ops, list) or not ops:
+        raise ValueError("recipe ops khali/list na: edit korar "
+                         "kichu nai, copy banano refuse")
     for op in ops:
-        kind, sel = op["op"], op.get("select", "*")
+        if not isinstance(op, dict):
+            raise ValueError(f"recipe op object na: {op!r}")
+        unknown_keys = set(op) - {"op", "select", "alpha",
+                                  "source", "source_manifest"}
+        if unknown_keys:
+            # mask er moto key chupchap ignore hole user bhabbe
+            # masked edit hoyeche, asole full tensor bodleche
+            raise ValueError(
+                f"recipe op e unknown key {sorted(unknown_keys)}: "
+                f"ignore kore fake edit hobe na, refuse")
+        kind, sel = op.get("op"), op.get("select", "*")
         if kind not in ("scale", "zero", "blend_toward",
                         "amplify", "replace"):
             raise ValueError(f"unknown op {kind}")
-        alpha = float(op.get("alpha", 0.0))
+        if not isinstance(sel, str) or not sel:
+            raise ValueError(f"recipe select {sel!r} glob string na")
+        raw_alpha = op.get("alpha", 0.0)
+        if isinstance(raw_alpha, bool) or \
+                not isinstance(raw_alpha, (int, float)):
+            raise ValueError(
+                f"alpha {raw_alpha!r} number na (string/bool/"
+                f"null alpha refuse)")
+        alpha = float(raw_alpha)
         if not math.isfinite(alpha):
             raise ValueError(
                 f"alpha {alpha} finite na: inf/nan weight "
                 f"banano refuse")
         src_info = src_by_name = None
         if kind in ("blend_toward", "amplify", "replace"):
-            sp = op["source"]
-            assert os.path.abspath(sp) != os.path.abspath(path)
-            assert os.path.abspath(sp) != os.path.abspath(out_path)
+            sp = op.get("source")
+            if not isinstance(sp, str) or not sp:
+                raise ValueError(
+                    f"{kind} op e source path lagbe")
+            if same_path(sp, path):
+                raise ValueError(
+                    "source == model (symlink/hardlink shoho), "
+                    "refuse")
+            if same_path(sp, out_path):
+                raise ValueError("source == out, refuse")
             if sp not in sources:
                 si = parse(sp, manifest=op.get("source_manifest"))
                 sources[sp] = (si, {t["name"]: t
@@ -2590,6 +2951,16 @@ def edit_universal(path, recipe, out_path, manifest=None):
                     edited[name] = src_arr.copy()
             else:
                 raise ValueError(f"unknown op {kind}")
+            if edited[name].size and \
+                    not np.isfinite(edited[name]).all():
+                # alpha finite holeo result inf hote pare
+                # (scale 1e308), source e NaN thakleo tai:
+                # chupchap inf/nan weight lekha hobe na
+                raise ValueError(
+                    f"{name} edit result e inf/nan ashe "
+                    f"(alpha/source overflow), refuse -- "
+                    f"alpha komao, ba zero op diye age "
+                    f"porishkar koro")
             hit += 1
         assert hit > 0, f"select {sel} kono tensor e lage nai"
         print(f"op {kind} select={sel} alpha={alpha} tensors={hit}")
@@ -2626,6 +2997,33 @@ def edit_universal(path, recipe, out_path, manifest=None):
     shard_patches = {}  # shard name -> {offset: raw}
     for name, arr in edited.items():
         t = by_name[name]
+        if not t.get("edit_lossy"):
+            # exact dtype encode e overflow wrap/inf hobe na:
+            # I8 100*100=10000 chupchap 16 hoye jeto
+            st_dt = t.get("_st_dtype") or \
+                (t["dtype"] if t["dtype"] in ST_DTYPES else None)
+            if st_dt and arr.size:
+                lo = hi = None
+                if st_dt == "BOOL":
+                    lo, hi = 0, 1
+                elif st_dt[0] in "IU":
+                    bits = ST_DTYPES[st_dt][1] * 8
+                    lo, hi = (0, 2 ** bits - 1) if st_dt[0] == "U" \
+                        else (-(2 ** (bits - 1)),
+                              2 ** (bits - 1) - 1)
+                elif st_dt == "F16":
+                    lo, hi = -65504, 65504
+                elif st_dt == "F32":
+                    # float64 result finite holeo F32 encode
+                    # e inf hoye jeto (scale 1e308)
+                    lo, hi = -3.4028235e38, 3.4028235e38
+                if lo is not None and (float(arr.min()) < lo
+                                       or float(arr.max()) > hi):
+                    raise ValueError(
+                        f"{name} edit result {st_dt} range "
+                        f"[{lo},{hi}] er baire "
+                        f"[{float(arr.min())},{float(arr.max())}], "
+                        f"wrap/inf kore lekha refuse")
         if info["format"] in ("onnx", "npz",
                               "pytorch-bin-zip"):
             raw = None  # rebuild e boshe, patch na
@@ -2730,7 +3128,8 @@ def edit_universal(path, recipe, out_path, manifest=None):
                        for t in info2["tensors"]), \
             "onnx output self-contained hoy nai"
     result = {"format": info["format"], "out": effective_out,
-              "out_md5": md5(effective_out), "diff": diff,
+              "out_md5": md5(effective_out),
+              "diff": json_safe(diff),
               "original_unchanged": True}
     if manifest_out:
         result["manifest_out"] = manifest_out

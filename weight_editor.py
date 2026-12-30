@@ -290,19 +290,40 @@ def apply_recipe(model, recipe, ckpt_path):
     before = {n: p.detach().clone()
               for n, p in model._weight_order()}
     sources = {}
-    if not recipe.get("ops"):
-        raise ValueError("recipe ops khali: edit refuse")
+    if not isinstance(recipe, dict) or \
+            not isinstance(recipe.get("ops"), list) \
+            or not recipe["ops"]:
+        raise ValueError("recipe ops khali/list na: edit refuse")
     for op in recipe["ops"]:
-        kind = op["op"]
+        if not isinstance(op, dict):
+            raise ValueError(f"recipe op object na: {op!r}")
+        unknown = set(op) - {"op", "select", "alpha", "source",
+                             "source_manifest"}
+        if unknown:
+            raise ValueError(
+                f"recipe op e unknown key {sorted(unknown)}: "
+                f"ignore kore fake edit hobe na")
+        kind = op.get("op")
         sel = op.get("select", "*")
-        alpha = float(op.get("alpha", 0.0))
+        if not isinstance(sel, str) or not sel:
+            raise ValueError(f"recipe select {sel!r} glob string na")
+        raw_alpha = op.get("alpha", 0.0)
+        if isinstance(raw_alpha, bool) or \
+                not isinstance(raw_alpha, (int, float)):
+            raise ValueError(f"alpha {raw_alpha!r} number na")
+        alpha = float(raw_alpha)
         if not math.isfinite(alpha):
             raise ValueError(f"alpha {alpha} finite na: refuse")
         src_w = None
         if kind in ("blend_toward", "amplify", "replace"):
-            sp = op["source"]
-            assert os.path.abspath(sp) != os.path.abspath(ckpt_path), \
-                "source == checkpoint, refuse"
+            sp = op.get("source")
+            if not isinstance(sp, str) or not sp:
+                raise ValueError(f"{kind} op e source path lagbe")
+            import weight_formats as WF
+            if WF.same_path(sp, ckpt_path):
+                raise ValueError(
+                    "source == checkpoint (symlink/hardlink "
+                    "shoho), refuse")
             if sp not in sources:
                 sources[sp] = dict(
                     ChromaMindV2.load_ccai2(sp)._weight_order())
@@ -327,6 +348,11 @@ def apply_recipe(model, recipe, ckpt_path):
                     raise ValueError(f"unknown op {kind}")
         assert hit > 0, f"select {sel} matched no tensor"
         print(f"op {kind} select={sel} alpha={alpha} tensors={hit}")
+    for name, p in model._weight_order():
+        if not bool(torch.isfinite(p.detach()).all()):
+            raise ValueError(
+                f"{name} edit result e inf/nan, refuse -- "
+                f"alpha komao ba zero op diye porishkar koro")
     diff = []
     for name, p in model._weight_order():
         d = (p.detach() - before[name]).float()
@@ -434,6 +460,14 @@ def main():
                     help="raw .bin sidecar manifest JSON "
                          "(na dile <ckpt>.json / <stem>.json)")
     args = ap.parse_args()
+    import weight_formats as _WF
+    _WF.guard_report_paths(
+        [args.json, args.md],
+        [args.ckpt, args.source, args.recipe, args.out,
+         args.manifest])
+    if args.out and _WF.same_path(args.out, args.ckpt):
+        raise ValueError("out == ckpt (symlink/hardlink shoho), "
+                         "original overwrite refuse")
     if torch is not None:
         torch.set_num_threads(2)
     # UNIVERSAL: format auto-discover (safetensors/sharded/npz/
@@ -472,7 +506,8 @@ def main():
                   f"md5 {report['edit']['out_md5']}")
         if args.json:
             with open(args.json, "w", encoding="utf-8") as f:
-                json.dump(report, f, indent=1, ensure_ascii=False)
+                json.dump(WF.json_safe(report), f, indent=1,
+                          ensure_ascii=False, allow_nan=False)
             print("json", args.json)
         if args.md:
             write_md(report, args.md)
@@ -493,8 +528,10 @@ def main():
         report["ablation"] = ablate(model, args.source)
     if args.cmd == "edit":
         assert args.recipe and args.out, "--recipe --out lagbe"
-        assert os.path.abspath(args.out) != os.path.abspath(args.ckpt), \
-            "out == ckpt, original overwrite refuse"
+        if os.path.lexists(args.out):
+            raise ValueError(
+                f"output age thekei ache {args.out}, overwrite "
+                f"refuse")
         with open(args.recipe, encoding="utf-8") as f:
             recipe = json.load(f)
         before_hash = sha256(args.ckpt)
@@ -513,7 +550,8 @@ def main():
         print("probe_nll_after", report["edit"]["probe_nll_after"])
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
-            json.dump(report, f, indent=1, ensure_ascii=False)
+            json.dump(WF.json_safe(report), f, indent=1,
+                          ensure_ascii=False, allow_nan=False)
         print("json", args.json)
     if args.md:
         write_md(report, args.md)
