@@ -25,5 +25,6 @@ py-modules = [
   "weight_editor_cli", "weight_formats", "gguf_quant", "gguf_quant_tables",
   "weight_editor", "weight_meaning", "weight_master", "weight_diagnostic",
   "weight_runtime_hf", "weight_tokenizer", "weight_editor_loop",
-  "weight_activation",
+  "weight_activation", "weight_editor_loop_v2",
+  "weight_runtime_gguf", "weight_runtime_onnx",
 ]

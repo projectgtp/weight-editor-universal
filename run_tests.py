@@ -28,6 +28,7 @@ CORE = [
     "test_weight_runtime_hf.py",
     "test_weight_runtime_gguf_onnx.py",
     "test_weight_tokenizer.py",
+    "test_packaging.py",
 ]
 OPTIONAL = [os.path.join("extras", "research-chromamind",
                          "test_weight_activation.py")]

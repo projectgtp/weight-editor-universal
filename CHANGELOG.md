@@ -1,6 +1,15 @@
 # Changelog
 
-## 1.2.0 — unreleased (maintenance round 2, 2026-12-30)
+## Unreleased (maintenance 2026-12-31)
+
+- Fix: `pyproject.toml` py-modules missed `weight_editor_loop_v2`,
+  `weight_runtime_gguf`, `weight_runtime_onnx` — a pip-installed
+  CLI crashed on `runtime`/`loop2` with ModuleNotFoundError while
+  repo tests all passed. Added `test_packaging.py` regression
+  (wired into `run_tests.py`) so a new module can never ship
+  unpackaged again.
+
+## 1.2.0 — 2026-12-30 (maintenance round 2)
 
 - Add: GGUF runtime (`weight_runtime_gguf.py`): llama/qwen2/qwen3
   dense forward + logit lens + greedy generate, dequant-on-demand
