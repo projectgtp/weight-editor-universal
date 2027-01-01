@@ -40,14 +40,24 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 HELP = __doc__
 
 
 def _need_model(cmd, rest):
-    if not rest or rest[0] in ("-h", "--help"):
+    """(model, extra) ba int exit code: --help e 0, model na dile 2.
+
+    Age model chara subcommand o rc=0 dito — script/CI te bhul
+    command success mone hoto. Ekhon missing-arg rc=2 (unknown
+    subcommand / explain-spec-missing er motoi).
+    """
+    if rest and rest[0] in ("-h", "--help"):
         print(HELP)
-        return None
+        return 0
+    if not rest:
+        print(f"error: {cmd} er jonno MODEL lagbe\n", file=sys.stderr)
+        print(HELP, file=sys.stderr)
+        return 2
     return rest[0], rest[1:]
 
 
@@ -63,8 +73,8 @@ def main(argv=None):
 
     if cmd in ("inspect", "edit"):
         got = _need_model(cmd, rest)
-        if got is None:
-            return 0
+        if isinstance(got, int):
+            return got
         model, extra = got
         import weight_editor
         sys.argv = ["weight_editor.py", cmd, "--ckpt", model] + extra
@@ -73,8 +83,8 @@ def main(argv=None):
 
     if cmd == "meaning":
         got = _need_model(cmd, rest)
-        if got is None:
-            return 0
+        if isinstance(got, int):
+            return got
         model, extra = got
         import weight_meaning
         sys.argv = ["weight_meaning.py", "--ckpt", model] + extra
@@ -83,8 +93,8 @@ def main(argv=None):
 
     if cmd == "explain":
         got = _need_model(cmd, rest)
-        if got is None:
-            return 0
+        if isinstance(got, int):
+            return got
         model, specs = got
         if not specs:
             print("explain: TENSOR=VALUE lagbe, jemon "
@@ -100,8 +110,8 @@ def main(argv=None):
 
     if cmd == "master":
         got = _need_model(cmd, rest)
-        if got is None:
-            return 0
+        if isinstance(got, int):
+            return got
         model, extra = got
         import weight_master
         sys.argv = ["weight_master.py", model] + extra
@@ -109,17 +119,22 @@ def main(argv=None):
         return 0
 
     if cmd == "diagnostic":
-        if not rest or rest[0] in ("-h", "--help"):
+        if rest and rest[0] in ("-h", "--help"):
             print(HELP)
             return 0
+        if not rest:
+            print("error: diagnostic er jonno --old OLD --new NEW "
+                  "lagbe\n", file=sys.stderr)
+            print(HELP, file=sys.stderr)
+            return 2
         import weight_diagnostic
         sys.argv = ["weight_diagnostic.py"] + rest
         return weight_diagnostic.main() or 0
 
     if cmd == "runtime":
         got = _need_model(cmd, rest)
-        if got is None:
-            return 0
+        if isinstance(got, int):
+            return got
         model, extra = got
         # format magic diye: GGUF / safetensors / ONNX protobuf
         with open(model, "rb") as f:
@@ -144,9 +159,14 @@ def main(argv=None):
         return RO.main()
 
     if cmd in ("loop2", "loop"):
-        if not rest or rest[0] in ("-h", "--help"):
+        if rest and rest[0] in ("-h", "--help"):
             print(HELP)
             return 0
+        if not rest:
+            print("error: loop2 er jonno --model/--source/--out "
+                  "lagbe\n", file=sys.stderr)
+            print(HELP, file=sys.stderr)
+            return 2
         import weight_editor_loop_v2
         return weight_editor_loop_v2.main(rest) or 0
 

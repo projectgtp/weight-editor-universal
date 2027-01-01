@@ -48,7 +48,33 @@ def main():
     unlisted = sorted(imported - listed)
     assert not unlisted, f"CLI import kore kintu package e nai: {unlisted}"
     print(f"PASS CLI import kora {len(imported)} module package e ache")
-    print("\nALL PASS 3/3")
+
+    # CLI __version__ ar pyproject version ek thakte hobe
+    # (2027-01-01 maintenance: CLI 1.1.0 bolto, package 1.2.0 chilo)
+    pv = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+    cv = re.search(r'^__version__\s*=\s*"([^"]+)"', cli, re.M)
+    assert pv and cv and pv.group(1) == cv.group(1), \
+        f"version mismatch: pyproject={pv and pv.group(1)} " \
+        f"cli={cv and cv.group(1)}"
+    print(f"PASS CLI version == pyproject version ({pv.group(1)})")
+
+    # Model chara subcommand rc=2, --help rc=0 (script/CI bhul
+    # command ke success mone korbe na)
+    import contextlib
+    import io
+    sys.path.insert(0, HERE)
+    import weight_editor_cli as cli_mod
+    for cmd in ("inspect", "meaning", "explain", "master",
+                "diagnostic", "edit", "runtime", "loop2"):
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            rc = cli_mod.main([cmd])
+        assert rc == 2, f"{cmd} model chara rc={rc}, 2 chai"
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert cli_mod.main(["inspect", "--help"]) == 0
+        assert cli_mod.main(["--help"]) == 0
+    print("PASS model chara subcommand rc=2, --help rc=0")
+    print("\nALL PASS 5/5")
     return 0
 
 
