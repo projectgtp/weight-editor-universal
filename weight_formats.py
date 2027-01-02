@@ -128,10 +128,19 @@ def same_path(a, b):
 def guard_report_paths(outputs, inputs):
     """--json/--md/--brief jeno model/source/out/recipe file
     overwrite na kore (inspect read-only bole --json MODEL
-    dile model-i json hoye jeto). Symlink/hardlink shoho."""
-    for out in outputs:
-        if not out:
-            continue
+    dile model-i json hoye jeto). Symlink/hardlink shoho.
+    Duto report output ek-i file holeo refuse: --json X --md X
+    dile dwitiyo report prothomta silently muche dito, rc=0
+    (2027-01-02 maintenance fuzz e dhora)."""
+    outs = [o for o in outputs if o]
+    for i, out in enumerate(outs):
+        for other in outs[i + 1:]:
+            if same_path(out, other):
+                raise ValueError(
+                    f"report output dutoi ek-i file {out}, "
+                    f"ekta arektake overwrite korbe, refuse "
+                    f"-- alada naam dao")
+    for out in outs:
         for inp in inputs:
             if inp and same_path(out, inp):
                 raise ValueError(

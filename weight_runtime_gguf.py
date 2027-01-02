@@ -608,6 +608,7 @@ def main():
     ap.add_argument("--ram-budget-mb", type=float)
     ap.add_argument("--json")
     a = ap.parse_args()
+    WF.guard_report_paths([a.json], [a.ckpt])
     ids = [int(x) for x in a.ids.split(",") if x.strip()]
     budget = int(a.ram_budget_mb * (1 << 20)) \
         if a.ram_budget_mb else None

@@ -74,7 +74,37 @@ def main():
         assert cli_mod.main(["inspect", "--help"]) == 0
         assert cli_mod.main(["--help"]) == 0
     print("PASS model chara subcommand rc=2, --help rc=0")
-    print("\nALL PASS 5/5")
+
+    # Report path guard (2027-01-02 fuzz): runtime --json MODEL
+    # original overwrite korto rc=0 diye, ar --json X --md X
+    # dwitiyo report prothomta silently muche dito. Dutoi refuse
+    # hote hobe, model hash unchanged.
+    import hashlib
+    import json as _json
+    import struct as _struct
+    import tempfile
+    td = tempfile.mkdtemp(prefix="we-guard-")
+    hdr = _json.dumps({"w": {"dtype": "F32", "shape": [2],
+                             "data_offsets": [0, 8]}}).encode()
+    model = os.path.join(td, "m.safetensors")
+    with open(model, "wb") as f:
+        f.write(_struct.pack("<Q", len(hdr)) + hdr
+                + _struct.pack("<2f", 0.5, -0.5))
+    h0 = hashlib.sha256(open(model, "rb").read()).hexdigest()
+    same = os.path.join(td, "same.out")
+    for argv in (["runtime", model, "--json", model],
+                 ["inspect", model, "--json", same, "--md", same]):
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                cli_mod.main(argv)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"guard refuse kore nai: {argv}")
+    assert hashlib.sha256(open(model, "rb").read()).hexdigest() == h0
+    print("PASS runtime --json MODEL + json==md refuse, hash ok")
+    print("\nALL PASS 6/6")
     return 0
 
 

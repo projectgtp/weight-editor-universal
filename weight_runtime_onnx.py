@@ -1532,6 +1532,7 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--max-elems", type=int, default=1 << 28)
     a = ap.parse_args()
+    WF.guard_report_paths([a.json], [a.ckpt])
     rep = runtime_summary(a.ckpt, max_elems=a.max_elems)
     print(json.dumps(rep, indent=1, ensure_ascii=False)[:4000])
     if a.json:

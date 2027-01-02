@@ -1273,13 +1273,11 @@ def main(argv=None):
     ap.add_argument("--json", default=None)
     ap.add_argument("--md", default=None)
     args = ap.parse_args(argv)
-    for _p in (args.json, args.md):
-        if _p and os.path.abspath(_p) in (
-                os.path.abspath(args.model),
-                os.path.abspath(args.source),
-                os.path.abspath(args.out)):
-            raise ValueError(
-                "json/md path model/source/out hote parbe na")
+    # abspath-only check symlink diye bypass hoto; shared guard
+    # symlink/hardlink + json==md duplicate shoho refuse kore
+    import weight_formats as _WF
+    _WF.guard_report_paths([args.json, args.md],
+                           [args.model, args.source, args.out])
     rep = run_ccai_loop(
         args.model, args.source, args.out,
         alpha_start=args.alpha_start, max_iter=args.max_iter,

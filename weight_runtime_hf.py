@@ -1839,6 +1839,7 @@ def main():
     ap.add_argument("--json")
     ap.add_argument("--md")
     a = ap.parse_args()
+    WF.guard_report_paths([a.json, a.md], [a.ckpt, a.config])
     ids = [int(x) for x in a.ids.split(",") if x.strip()]
     rep = runtime_summary(
         a.ckpt, ids, a.config,

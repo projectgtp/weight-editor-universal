@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased (maintenance 2026-12-31 + 2027-01-01)
+## Unreleased (maintenance 2026-12-31 + 2027-01-01 + 2027-01-02)
+
+- Fix (2027-01-02): `runtime --json MODEL` overwrote the original
+  model with the JSON report and exited 0 — the ONNX/GGUF/HF
+  runtime mains had no report-path guard, and `loop2`'s guard was
+  abspath-only (symlink bypass). All now use the shared
+  symlink/hardlink guard. Also `--json X --md X` silently let the
+  second report erase the first; duplicate report outputs are now
+  refused. Regression in `test_packaging.py` (now 6/6).
 
 - Fix: `pyproject.toml` py-modules missed `weight_editor_loop_v2`,
   `weight_runtime_gguf`, `weight_runtime_onnx` — a pip-installed
